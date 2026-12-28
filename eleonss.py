@@ -99,11 +99,20 @@ def dark_screen(img):
     pts = [(.05, .15), (.5, .08), (.95, .15), (.05, .5), (.95, .5), (.05, .85), (.5, .92), (.95, .85)]
     return sum(img[int(h * y), int(w * x)].max() < 40 for x, y in pts) >= 7
 
+def plain_background(img):
+    """A star screen has smooth sides; dark night scenery is full of edges."""
+    h, w = img.shape[:2]
+    rows = img[int(h * .1):int(h * .9)]
+    sides = np.hstack([rows[:, :int(w * .2)], rows[:, int(w * .8):]]).astype(np.int16)
+    base = sides[:-3, :-3]
+    change = (np.abs(base - sides[:-3, 3:]) + np.abs(base - sides[3:, :-3])).sum(axis=2)
+    return (change >= 30).mean() < .065
+
 def has_content(img):
     return (middle(img).max(axis=2) >= 40).mean() > .04
 
 def star_type(img):
-    if not dark_screen(img):
+    if not (dark_screen(img) and plain_background(img)):
         return ""
     m = middle(img)
     r, g, b = channels(m)
@@ -148,6 +157,8 @@ def blade_mask(img):
     either = lambda m: m[:-3, :-3] | m[:-3, 3:] | m[3:, :-3]
     on_soil = (change >= 30) & either(leaf) & either(soil)
     mask = (colour & (strong | faint | hard)) | grey | on_soil
+    deep = (change >= 12) & (top <= 35) & (g > r + 6)    # leaves in very deep shade
+    mask = mask | deep
     # fallen leaves on bright, open floor: there, only pale blades count as grass
     rf, gf, bf = channels(img)
     floor = (change < 16) & (gf[:-3, :-3] >= 105) & (bf[:-3, :-3] >= 40)
@@ -206,6 +217,7 @@ class Macro:
         self.cfg, self.status, self.count = {}, "Idle", 0
         self.stop_flag, self.thread, self.held, self.since = threading.Event(), None, "", 0.0
         self.trail, self.started, self.local = [], 0.0, threading.local()
+        self.own_window = None    # screen area of the macro window
 
     @property
     def running(self):
@@ -225,7 +237,13 @@ class Macro:
         rect = rect or client_rect()
         if not rect:
             raise Stopped("Roblox not found")
-        return np.asarray(self.local.sct.grab(rect))[..., :3].copy()
+        img = np.asarray(self.local.sct.grab(rect))[..., :3].copy()
+        if self.own_window:    # black out the macro's window so it is not read as scenery
+            left, top, right, bottom = self.own_window
+            x1, y1 = max(0, left - rect["left"]), max(0, top - rect["top"])
+            x2, y2 = max(0, right - rect["left"]), max(0, bottom - rect["top"])
+            img[y1:y2, x1:x2] = 0
+        return img
 
     def sleep(self, seconds):
         if self.stop_flag.wait(seconds):
@@ -366,16 +384,21 @@ class Macro:
             img = self.grab()
             star = star_type(img)
             waited = time.time() - began
-            dark = dark_screen(img)
+            dark = dark_screen(img) and plain_background(img)
             light = 0 if dark else light + (waited > .5)
             if not star and (light >= 8 or (waited > 1.5 and not has_content(img))):
                 return    # only the day changing
             if not star and waited > 8 and dark:
                 self.stall("Legendary or Mythic", True)
-        self.sleep(self.number("stardelay", 700) / 1000)
-        star = star_type(self.grab())
-        if not star:
-            return
+        # keep reading during the delay, so a star that only shows briefly is not lost
+        reads, until = [star], time.time() + self.number("stardelay", 700) / 1000
+        while time.time() < until:
+            self.sleep(.05)
+            if seen := star_type(self.grab()):
+                reads.append(seen)
+        rare = [r for r in reads if r in ("gold", "green", "other")]
+        pool = rare if len(rare) >= 2 else reads    # two rare sightings outweigh the rest
+        star = max(set(pool), key=pool.count)
         self.count += 1
         if star == "grey" or (star == "blue" and self.cfg.get("doskip") == "1"):
             if not all(self.point(b) for b in BUTTONS):
@@ -477,7 +500,7 @@ class Macro:
             paused = False
 
             img = self.grab()    # one picture per loop, used for everything
-            if dark_screen(img):
+            if dark_screen(img) and plain_background(img):
                 before = self.count
                 self.encounter()
                 last, turn_at, chase_start = time.time(), 0, 0
@@ -591,11 +614,19 @@ class App:
         for row, (name, label, default) in enumerate(FIELDS, 1):
             var = self.vars[name] = tk.StringVar(value=saved.get(name, default))
             tk.Label(root, text=label, anchor="w").grid(row=row, column=0, sticky="w", padx=6)
+            # every value shares the webhook box's left edge and width; buttons share a column
             if name in PICKS:
-                tk.Label(root, textvariable=var, anchor="w").grid(row=row, column=1, sticky="w")
-                tk.Button(root, text="Set", command=lambda n=name: self.pick(n)).grid(row=row, column=2)
+                value = tk.Label(root, textvariable=var, anchor="w", width=20, padx=0)
+                button = tk.Button(root, text="Set", width=5, command=lambda n=name: self.pick(n))
             else:
-                tk.Entry(root, textvariable=var, width=26).grid(row=row, column=1, columnspan=2, pady=1)
+                value = tk.Entry(root, textvariable=var, width=20, show="*" if name == "webhook" else "")
+                button = None
+                if name == "webhook":
+                    button = tk.Button(root, text="Show", width=5)
+                    button.configure(command=lambda e=value, b=button: self.toggle_hidden(e, b))
+            value.grid(row=row, column=1, sticky="ew", pady=1)
+            if button:
+                button.grid(row=row, column=2, sticky="ew", padx=(4, 6), pady=1)
         n = len(FIELDS)
         self.skip = tk.StringVar(value=saved.get("doskip", "1"))
         self.dark = tk.StringVar(value=saved.get("dark", "0"))
@@ -619,9 +650,18 @@ class App:
         self.animate()
         root.mainloop()
 
+    def toggle_hidden(self, entry, button):
+        hidden = entry.cget("show") == ""    # currently visible, so hide it
+        entry.configure(show="*" if hidden else "")
+        button.configure(text="Show" if hidden else "Hide")
+
     def sync(self):
         self.macro.cfg = {k: v.get() for k, v in self.vars.items()}
         self.macro.cfg.update(doskip=self.skip.get(), dark=self.dark.get())
+        r = wintypes.RECT()
+        hwnd = U.GetParent(self.root.winfo_id())
+        shown = not U.IsIconic(hwnd) and U.GetWindowRect(hwnd, ctypes.byref(r))
+        self.macro.own_window = (r.left, r.top, r.right, r.bottom) if shown else None
 
     def save(self):
         self.sync()
