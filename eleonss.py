@@ -19,7 +19,7 @@ except Exception:
 SCAN = {"w": 0x11, "a": 0x1E, "s": 0x1F, "d": 0x20}
 MOVE = {"w": (1, -1), "s": (1, 1), "a": (0, -1), "d": (0, 1)}    # (axis, sign)
 OPPOSITE = {"w": "s", "s": "w", "a": "d", "d": "a"}
-BUTTONS = {"b1": 0xFF5252, "b2": 0x58B6FF, "b3": 0xFFF944}
+BUTTONS = ("b1", "b2", "b3")    # Run (red), Yes (blue), Continue (yellow)
 FIELDS = [("webhook", "Discord webhook URL", ""), ("discordid", "Discord user ID", ""),
           ("b1", "Run", ""), ("b2", "Yes", ""), ("b3", "Continue", ""),
           ("markcol", "! mark colour", "0xF58520"), ("stardelay", "Delay after star (ms)", "700"),
@@ -108,6 +108,21 @@ def plain_background(img):
     change = (np.abs(base - sides[:-3, 3:]) + np.abs(base - sides[3:, :-3])).sum(axis=2)
     return (change >= 30).mean() < .065
 
+def button_at(img, name, x, y):
+    """Is a button of the right colour family around this point? Works at any resolution."""
+    s = max(1.0, img.shape[0] / 1080)
+    box = img[max(0, int(y - 60 * s)):int(y + 60 * s), max(0, int(x - 90 * s)):int(x + 90 * s)]
+    if not box.size:
+        return False
+    r, g, b = channels(box)
+    if name == "b1":
+        hit = (r >= 150) & (r > g + 55) & (r > b + 55)
+    elif name == "b2":
+        hit = (b >= 200) & (b > r + 80) & (g >= 130)
+    else:
+        hit = (r >= 220) & (g >= 200) & (b <= 140)
+    return hit.mean() > .12
+
 def has_content(img):
     return (middle(img).max(axis=2) >= 40).mean() > .04
 
@@ -120,12 +135,9 @@ def star_type(img):
     magenta = (((r > 110) & (b > 90) & (r > g + 35) & (b > g + 25)) | purple).mean()
     cyan = ((g > 120) & (b > 110) & (g > r + 40) & (b > r + 40)).mean()
     gold = ((r >= 170) & (g >= 130) & (b <= 120) & (r > g + 20) & (g > b + 50)).mean()    # orange-gold
-    green = ((g >= 180) & (r >= 130) & (g > r + 20) & (b <= 100)).mean()    # lime
     frac = lambda rgb, v: near(m, rgb, v).mean() / 255
     if gold > .015:
         return "gold"
-    if green > .015:
-        return "green"
     if magenta > .008 or (magenta > 0 and cyan > .015):
         return "other"
     if frac(0x0083E2, 12) > .08 and frac(0x2BD0FF, 12) > .03:
@@ -159,6 +171,9 @@ def blade_mask(img):
     mask = (colour & (strong | faint | hard)) | grey | on_soil
     deep = (change >= 12) & (top <= 35) & (g > r + 6)    # leaves in very deep shade
     mask = mask | deep
+    # painted floor: olive, with nearly as much red as green (leaves have much less)
+    olive = (r > g * 0.6) & (g < 150) & (b < 80) & (g > r)
+    mask = mask & ~olive
     # fallen leaves on bright, open floor: there, only pale blades count as grass
     rf, gf, bf = channels(img)
     floor = (change < 16) & (gf[:-3, :-3] >= 105) & (bf[:-3, :-3] >= 40)
@@ -351,9 +366,7 @@ class Macro:
     def sees_button(self, name, tries=30):
         p = self.point(name)
         for _ in range(tries):
-            img = self.grab()
-            x, y = p
-            if near(img[max(0, y - 40):y + 41, max(0, x - 80):x + 81], BUTTONS[name], 22).any():
+            if button_at(self.grab(), name, *p):
                 return True
             self.sleep(.1)
         return False
@@ -388,26 +401,28 @@ class Macro:
             light = 0 if dark else light + (waited > .5)
             if not star and (light >= 8 or (waited > 1.5 and not has_content(img))):
                 return    # only the day changing
-            if not star and waited > 8 and dark:
-                self.stall("Legendary or Mythic", True)
         # keep reading during the delay, so a star that only shows briefly is not lost
         reads, until = [star], time.time() + self.number("stardelay", 700) / 1000
         while time.time() < until:
             self.sleep(.05)
             if seen := star_type(self.grab()):
                 reads.append(seen)
-        rare = [r for r in reads if r in ("gold", "green", "other")]
+        rare = [r for r in reads if r in ("gold", "other")]
         pool = rare if len(rare) >= 2 else reads    # two rare sightings outweigh the rest
         star = max(set(pool), key=pool.count)
         self.count += 1
-        if star == "grey" or (star == "blue" and self.cfg.get("doskip") == "1"):
+        # which tick box lets each star be run from ("other" is the blue/purple gradient)
+        toggle = {"blue": "doskip", "gold": "skipgold", "other": "skippurple"}.get(star)
+        if star == "grey" or (toggle and self.cfg.get(toggle) == "1"):
             if not all(self.point(b) for b in BUTTONS):
                 self.stall("Run, Yes and Continue are not all set")
-            self.status = f"{star.title()} star: Run, Yes, Continue"
+            label = {"gold": "Legendary", "other": "Mythic"}.get(star, star.title())
+            self.status = f"{label} star: Run, Yes, Continue"
             for name, previous in (("b1", None), ("b2", "b1"), ("b3", "b2")):
                 self.press_button(name, previous)
         else:
-            self.stall("Blue star found" if star == "blue" else "Legendary or Mythic", True)
+            found = {"blue": "Blue star found", "gold": "Legendary star found", "other": "Mythic star found"}
+            self.stall(found[star], True)
         for _ in range(120):
             self.sleep(.5)
             if not dark_screen(self.grab()):
@@ -630,14 +645,18 @@ class App:
         n = len(FIELDS)
         self.skip = tk.StringVar(value=saved.get("doskip", "1"))
         self.dark = tk.StringVar(value=saved.get("dark", "0"))
+        self.skip_gold = tk.StringVar(value=saved.get("skipgold", "0"))
+        self.skip_purple = tk.StringVar(value=saved.get("skippurple", "0"))
         self.debug = tk.StringVar(value="0")
-        for i, (text, var, cmd) in enumerate([("Also do this for blue stars", self.skip, None),
+        for i, (text, var, cmd) in enumerate([("Skip blue stars", self.skip, None),
+                                              ("Skip legendary stars (gold)", self.skip_gold, None),
+                                              ("Skip mythic stars (blue/purple)", self.skip_purple, None),
                                               ("Debug boxes", self.debug, None),
                                               ("Dark mode", self.dark, self.theme)]):
             tk.Checkbutton(root, text=text, variable=var, onvalue="1", offvalue="0",
                            command=cmd).grid(row=n + 1 + i, column=0, columnspan=3, sticky="w", padx=6)
         bar = tk.Frame(root)
-        bar.grid(row=n + 4, column=0, columnspan=3, pady=6)
+        bar.grid(row=n + 6, column=0, columnspan=3, pady=6)
         for text, cmd in [("Start (F1)", self.start), ("Stop (F2)", self.macro.stop_flag.set),
                           ("Test webhook", self.test_webhook), ("Test movement", self.test_walk)]:
             tk.Button(bar, text=text, command=cmd).pack(side="left", padx=3)
@@ -657,7 +676,8 @@ class App:
 
     def sync(self):
         self.macro.cfg = {k: v.get() for k, v in self.vars.items()}
-        self.macro.cfg.update(doskip=self.skip.get(), dark=self.dark.get())
+        self.macro.cfg.update(doskip=self.skip.get(), dark=self.dark.get(),
+                              skipgold=self.skip_gold.get(), skippurple=self.skip_purple.get())
         r = wintypes.RECT()
         hwnd = U.GetParent(self.root.winfo_id())
         shown = not U.IsIconic(hwnd) and U.GetWindowRect(hwnd, ctypes.byref(r))
