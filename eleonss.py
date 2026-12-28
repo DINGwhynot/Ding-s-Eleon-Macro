@@ -126,15 +126,34 @@ def star_type(img):
     return ""
 
 def blade_mask(img):
-    """Grass is busy with blade edges; floor is smooth, whatever its colour or the time of day."""
+    """Grass is busy with blade edges; floor is smooth."""
     a = img.astype(np.int16)
     base = a[:-3, :-3]
-    edge = (np.abs(base - a[:-3, 3:]) + np.abs(base - a[3:, :-3])).sum(axis=2) >= 16
+    change = (np.abs(base - a[:-3, 3:]) + np.abs(base - a[3:, :-3])).sum(axis=2)
     r, g, b = channels(base)
+    top = np.maximum(g, b)
     saturation = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)[:-3, :-3, 1]
-    # green or blue/purple blades; orange flowers and leaf litter are redder
-    return (edge & ((g > r + 14) | (b > r + 20)) & (np.maximum(g, b) >= 15)
-            & (saturation >= 140))
+    colour = (g > r + 14) | ((b > r + 20) & (b <= 170))    # bright lavender is paving, not blades
+    strong = (change >= 30) & (top >= 25) & ((b >= 20) | (g >= 100))    # clear edges
+    faint = (change >= 16) & (top >= 15) & (top <= 130) & (saturation >= 140) & (b >= 20)
+    hard = (change >= 50) & (top >= 25)    # yellow-green leaves with almost no blue
+    # soft edges need some blue (streaky forest floor is almost pure green); hard ones do not
+    # dark greyish leaves: barely any colour, so go by their edges and blue content
+    grey = ((change >= 30) & (top >= 20) & (np.maximum(top, r) <= 130)
+            & (b >= 20) & (r <= g + 10))
+    # leaves over bare brown soil: count the edge from either side of it
+    rf, gf, bf = channels(img)
+    leaf = (gf > rf + 14) & (gf <= 150)
+    soil = (rf > gf + 10) & (rf <= 170) & (bf <= 60)
+    either = lambda m: m[:-3, :-3] | m[:-3, 3:] | m[3:, :-3]
+    on_soil = (change >= 30) & either(leaf) & either(soil)
+    mask = (colour & (strong | faint | hard)) | grey | on_soil
+    # fallen leaves on bright, open floor: there, only pale blades count as grass
+    rf, gf, bf = channels(img)
+    floor = (change < 16) & (gf[:-3, :-3] >= 105) & (bf[:-3, :-3] >= 40)
+    open_floor = cv2.boxFilter(floor.astype(np.float32), -1, (97, 97)) > 0.1
+    pale = (gf >= 165) & (bf >= 95)
+    return mask & (~open_floor | either(pale))
 
 def grass_scores(img, probe):
     """Score out of 9 per direction, near and far, computed in one pass."""
@@ -221,7 +240,7 @@ class Macro:
             return
         if self.held:
             key(self.held, False)
-            self.trail = (self.trail + [(self.held, time.time() - self.since)])[-20:]
+            self.trail = (self.trail + [(self.held, time.time() - self.since)])[-60:]
         if d:
             key(d, True)
         self.held, self.since = d, time.time()
@@ -229,7 +248,7 @@ class Macro:
     def retrace(self, offset, last_dir):
         self.hold("")
         history, self.trail = self.trail or [(last_dir, .6)], []
-        left = 1.5
+        left = 4.0    # seconds to walk back at most
         while history and left > 0:
             d, seconds = history.pop()
             back, seconds = OPPOSITE[d], min(seconds, left)
@@ -240,15 +259,19 @@ class Macro:
                     self.sleep(.04)
                     img = self.grab()
                     scores = grass_scores(img, self.number("probe", 90))
-                    done = dark_screen(img) or any(s[0] >= 5 for s in scores.values())
+                    # stop only once there is solid grass to walk on, near and far
+                    done = dark_screen(img) or any(min(s) >= 7 for s in scores.values())
             finally:
                 key(back, False)
             spent = time.time() - start
             axis, sign = MOVE[back]
             offset[axis] += sign * spent * 1000
             left -= spent
-            if done:
+            if done or spent < seconds:    # keep the unwalked part of this move
+                if seconds - spent > .1:
+                    history.append((d, seconds - spent))
                 break
+        self.trail = history    # if still lost, the next retrace carries on further back
 
     # ----- Discord -----
     def webhook(self, title, ping=False, colour=5814783, wait=False):
@@ -378,17 +401,34 @@ class Macro:
             self.thread.start()
 
     def zoom(self):
-        """Zoom all the way in, then all the way out."""
+        """Zoom all the way in, tilt the camera down, then zoom all the way out."""
         rect = client_rect()
         if not rect or not focused():
             return
-        self.status = "Resetting camera zoom"
-        U.SetCursorPos(rect["left"] + rect["width"] // 2, rect["top"] + rect["height"] // 2)
-        for direction in (120, -120):    # 120 = scroll in, -120 = scroll out
+        self.status = "Resetting camera"
+        cx, cy = rect["left"] + rect["width"] // 2, rect["top"] + rect["height"] // 2
+
+        def scroll(direction):    # 120 = in, -120 = out
             for _ in range(40):
                 U.mouse_event(0x0800, 0, 0, direction, 0)
                 self.sleep(0.03)
             self.sleep(0.4)
+
+        U.SetCursorPos(cx, cy)
+        scroll(120)
+
+        U.mouse_event(0x0008, 0, 0, 0, 0)    # right button down
+        try:
+            self.sleep(0.1)
+            for _ in range(50):
+                U.mouse_event(0x0001, 0, 20, 0, 0)    # drag down a little
+                self.sleep(0.01)
+            self.sleep(0.1)
+        finally:
+            U.mouse_event(0x0010, 0, 0, 0, 0)    # always release, even if stopped
+
+        U.SetCursorPos(cx, cy)
+        scroll(-120)
 
     def run(self):
         try:
@@ -412,7 +452,7 @@ class Macro:
 
     def walk(self):
         offset, visits, cell = [0.0, 0.0], {}, None
-        last = time.time()
+        last = last_seen = time.time()    # last_seen: last encounter
         turn_at = ignore_until = chase_start = bad_until = 0.0
         last_dir, bad_dir, blocked, paused = "w", "", 0, False
         while True:
@@ -432,13 +472,26 @@ class Macro:
                     self.webhook("Paused (Roblox inactive)", colour=16753920)
                 paused = True
                 self.sleep(.5)
+                last_seen = time.time()    # paused time does not count
                 continue
             paused = False
 
             img = self.grab()    # one picture per loop, used for everything
             if dark_screen(img):
+                before = self.count
                 self.encounter()
                 last, turn_at, chase_start = time.time(), 0, 0
+                if self.count > before:    # a real star, not just the day changing
+                    last_seen = time.time()
+                continue
+            if now - last_seen > 120:    # nothing for 2 minutes: we may be stuck on a screen
+                self.hold("")
+                self.status = "No encounter for 2 minutes, pressing skip buttons"
+                for name in BUTTONS:    # Run, Yes, Continue
+                    if self.point(name):
+                        self.tap(name)
+                        self.sleep(self.number("clickgap", 1500) / 1000)
+                last = last_seen = time.time()
                 continue
             probe = self.number("probe", 90)
             scores = grass_scores(img, probe)
