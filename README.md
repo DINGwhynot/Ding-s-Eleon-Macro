@@ -31,7 +31,7 @@ For the most part these settings can be leaved untouched. It is very self explan
 - Wait after each click is the delay between pressing buttons.
 - Grass look-ahead you should just ignore really. It is just the radius it detects grass. I'd keep it at around 90-100.
 - Max wander is how long it presses WASD for.
-- "Also do this for blue stars" refers to rares. Tick it if you don't want rares.
+- "Skip" blah blah blah is things you don't want so it will be skipped.
 - Debug is debug. Shows boxes wow
 - Dark mode is for the cool people.
 
@@ -39,6 +39,7 @@ For the most part these settings can be leaved untouched. It is very self explan
 - Please make sure the area isn't literally the darkest place possible. It will mess up the detection.
 - Make sure its not a bush heavy area. The macro will think the bushes is grass. No it's not.
 - Avoid orange/reddish avatars as it can false flag as an exclamation mark.
+- Turn your game graphics to lowest.
 - Close the rate display and unequip your eleon before using the macro.
 
 ![Display Rates](screenshots/displayrate.png)
