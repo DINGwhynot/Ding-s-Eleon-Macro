@@ -38,6 +38,10 @@ For the most part these settings can be leaved untouched. It is very self explan
 # WARNINGS
 - Please make sure the area isn't literally the darkest place possible. It will mess up the detection.
 - Make sure its not a bush heavy area. The macro will think the bushes is grass. No it's not.
+- Avoid orange/reddish avatars as it can false flag as an exclamation mark.
+- Close the rate display and unequip your eleon before using the macro.
+
+![Display Rates](screenshots/displayrate.png)
 
 # Made by @dingwhynot (and claude but we ignore claude)
 
