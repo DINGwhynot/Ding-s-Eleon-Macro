@@ -106,7 +106,9 @@ def plain_background(img):
     sides = np.hstack([rows[:, :int(w * .2)], rows[:, int(w * .8):]]).astype(np.int16)
     base = sides[:-3, :-3]
     change = (np.abs(base - sides[:-3, 3:]) + np.abs(base - sides[3:, :-3])).sum(axis=2)
-    return (change >= 30).mean() < .065
+    # a star screen also hides the team bar along the bottom; the normal game shows it
+    bar = img[int(h * .88):int(h * .98), int(w * .25):int(w * .8)]
+    return (change >= 30).mean() < .065 and (bar.max(axis=2) > 170).mean() < .004
 
 def button_at(img, name, x, y):
     """Is a button of the right colour family around this point? Works at any resolution."""
