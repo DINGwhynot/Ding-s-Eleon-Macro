@@ -23,6 +23,7 @@ BUTTONS = ("b1", "b2", "b3")    # Run (red), Yes (blue), Continue (yellow)
 FIELDS = [("webhook", "Discord webhook URL", ""), ("discordid", "Discord user ID", ""),
           ("b1", "Run", ""), ("b2", "Yes", ""), ("b3", "Continue", ""),
           ("markcol", "! mark colour", "0xF58520"), ("stardelay", "Delay after star (ms)", "700"),
+          ("golddelay", "Extra wait: legendary (ms)", "4000"),
           ("glide", "Mouse glide time (ms)", "400"),
           ("clickgap", "Wait after each click (ms)", "1500"),
           ("probe", "Grass look-ahead (px)", "90"), ("wander", "Max wander (ms)", "4000")]
@@ -420,6 +421,8 @@ class Macro:
                 self.stall("Run, Yes and Continue are not all set")
             label = {"gold": "Legendary", "other": "Mythic"}.get(star, star.title())
             self.status = f"{label} star: Run, Yes, Continue"
+            if star == "gold":    # the legendary intro takes longer
+                self.sleep(self.number("golddelay", 4000) / 1000)
             for name, previous in (("b1", None), ("b2", "b1"), ("b3", "b2")):
                 self.press_button(name, previous)
         else:
@@ -427,7 +430,9 @@ class Macro:
             self.stall(found[star], True)
         for _ in range(120):
             self.sleep(.5)
-            if not dark_screen(self.grab()):
+            img = self.grab()
+            # dark night scenery also has black edges, so check it really is the star screen
+            if not (dark_screen(img) and plain_background(img)):
                 break
         else:
             self.stall("The battle screen did not close", True)
