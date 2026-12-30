@@ -119,12 +119,12 @@ def button_at(img, name, x, y):
         return False
     r, g, b = channels(box)
     if name == "b1":
-        hit = (r >= 150) & (r > g + 55) & (r > b + 55)
+        hit = (r >= 120) & (r * 5 > g * 7) & (r * 5 > b * 6)    # night light washes the red out
     elif name == "b2":
         hit = (b >= 200) & (b > r + 80) & (g >= 130)
     else:
         hit = (r >= 220) & (g >= 200) & (b <= 140)
-    return hit.mean() > .12
+    return hit.mean() > .11
 
 def has_content(img):
     return (middle(img).max(axis=2) >= 40).mean() > .04
@@ -387,6 +387,9 @@ class Macro:
         self.sleep(.4)    # let the button finish appearing
         self.tap(name)
         self.sleep(self.number("clickgap", 1500) / 1000)
+        following = {"b1": "b2", "b2": "b3"}.get(name)
+        if following and self.sees_button(following, 1):
+            return    # the next button is up, so this click worked
         if self.sees_button(name, 3):    # still there after the wait: it did not register
             self.tap(name)
             self.sleep(self.number("clickgap", 1500) / 1000)
